@@ -1,26 +1,30 @@
 
 # terraform-aws-s3-anti-virus
 
-Creates an AWS Lambda function to do anti-virus scanning of objects in AWS S3
-using [bucket-antivirus-function](https://github.com/trussworks/bucket-antivirus-function)
+Creates AWS Lambda functions to do anti-virus scanning of objects in AWS S3 using [bucket-antivirus-function](https://github.com/trussworks/bucket-antivirus-function).
 
-The source repository hasn't been updated in a long time, so we've forked the repo to our account and made changes.
+This is a maintained fork of [trussworks/terraform-aws-s3-anti-virus](https://github.com/trussworks/terraform-aws-s3-anti-virus), which is no longer updated and hardcodes the `python3.9` Lambda runtime. AWS deprecated that runtime on 2025-12-15 and blocks creating functions on it from 2027-07-29. The differences from upstream are:
 
-```sh
-git clone git@github.com:trussworks/bucket-antivirus-function.git
-cd bucket-antivirus-function
-git checkout v2.2.0
-```
+* The Lambda runtime is a variable, `runtime`, and defaults to `python3.15`.
 
-With that repo checked out you must run the `make` command and then copy the resulting zip file
-to AWS S3 with:
+Everything else is unchanged and the inputs are compatible, so moving from upstream is a matter of changing the `source`. The `lambda_package` you deploy has to be built for the runtime you choose, and must provide the handlers `scan.lambda_handler` and `update.lambda_handler`. See [Lambda package](#lambda-package): the upstream package can no longer download definitions, so you need a package built with ClamAV 1.x.
 
-```sh
-VERSION=2.2.0
-aws s3 cp bucket-antivirus-function/build/lambda.zip "s3://lambda-builds-us-west-2/anti-virus/${VERSION}/anti-virus.zip"
-```
+NOTE: It is a good idea to make `lambda_version` match the version of the package you are deploying.
 
-NOTE: It is a good idea to make `VERSION` match the git tag you are deploying.
+## Lambda package
+
+This module only deploys the Lambda functions; you supply the zip in S3 (`lambda_s3_bucket`, `lambda_package` and `lambda_version`, or `lambda_package_key`). The package must provide the handlers `scan.lambda_handler` and `update.lambda_handler`.
+
+**The upstream package does not work any more.** The build instructions of [trussworks/bucket-antivirus-function](https://github.com/trussworks/bucket-antivirus-function) (and its source, bluesentry/bucket-antivirus-function) produce a package with ClamAV 0.103.8 on Amazon Linux 2. The ClamAV CDN now rejects `freshclam` from that version with `403 Blocked by CDN`, so the update function can no longer download virus definitions. Neither repository has had code changes since 2023 (the source is archived), so this will not be fixed there.
+
+A package that works with this module needs, at least:
+
+* ClamAV 1.x (the 1.4 LTS series), built for the `runtime` you deploy. The runtimes from `python3.12` on (including the default, `python3.15`) run on Amazon Linux 2023 (glibc 2.34), where the official ClamAV binary RPM from Cisco Talos should work (untested here). Only the legacy `python3.9` runtime (Amazon Linux 2, glibc 2.26) is too old for that RPM, which needs glibc 2.28, so there you have to compile ClamAV from source.
+* Every shared library `clamscan` and `freshclam` need that the Lambda runtime does not provide, bundled next to them in `bin/`. The public Lambda container image has more libraries than the real runtime, so test the zip on a real function and not only in the container.
+* The `freshclam` user argument passed as two argv entries (`"-u", user`, not `"-u user"`), which ClamAV 1.x requires.
+* On Python 3.12 and later, no `distutils` (upstream `scan.py` imports `distutils.util.strtobool`).
+
+Test a candidate package by deploying it to a throwaway function pair: run the update function, then scan the EICAR test file and a clean file.
 
 Creates the following resources for anti-virus updates:
 
@@ -39,8 +43,7 @@ Creates the following resources for anti-virus scanning:
 
 ```hcl
 module "s3_anti_virus" {
-  source = "trussworks/s3-anti-virus/aws"
-  version = "2.1.2"
+  source = "github.com/theherk/terraform-aws-s3-anti-virus?ref=v6.0.0"
 
   name_scan   = "s3-anti-virus-scan"
   name_update = "s3-anti-virus-updates"
@@ -66,20 +69,20 @@ module "s3_anti_virus" {
 ## Requirements
 
 | Name | Version |
-|------|---------|
+| ---- | ------- |
 | terraform | >= 1.0 |
 | aws | >= 3.0 |
 
 ## Providers
 
 | Name | Version |
-|------|---------|
+| ---- | ------- |
 | aws | >= 3.0 |
 
 ## Resources
 
 | Name | Type |
-|------|------|
+| ---- | ---- |
 | [aws_cloudwatch_event_rule.main_update](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_event_rule) | resource |
 | [aws_cloudwatch_event_target.main_update](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_event_target) | resource |
 | [aws_cloudwatch_log_group.main_scan](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_log_group) | resource |
@@ -105,7 +108,7 @@ module "s3_anti_virus" {
 ## Inputs
 
 | Name | Description | Type | Default | Required |
-|------|-------------|------|---------|:--------:|
+| ---- | ----------- | ---- | ------- | :------: |
 | av_definition_s3_bucket | Bucket containing antivirus database files. | `string` | n/a | yes |
 | av_definition_s3_prefix | Prefix for antivirus database files. | `string` | `"clamav_defs"` | no |
 | av_delete_infected_files | Set it True in order to delete infected values. | `string` | `"False"` | no |
@@ -126,6 +129,7 @@ module "s3_anti_virus" {
 | name_scan | Name for resources associated with anti-virus scanning | `string` | `"s3-anti-virus-scan"` | no |
 | name_update | Name for resources associated with anti-virus updating | `string` | `"s3-anti-virus-updates"` | no |
 | permissions_boundary | ARN of the boundary policy to attach to IAM roles. | `string` | `null` | no |
+| runtime | The Lambda runtime for both functions. Must match the runtime the deployed package was built for. | `string` | `"python3.15"` | no |
 | skip_s3_notification | Boolean indicating if the bucket notification should not be added. This module implementation will not operate without a bucket notification. However, since bucket notifications can only be managed once, if an implementer wants additional notifications on the bucket, they must be managed outside this module. If you give this variable as `true`, you *must* add a bucket notification to the lambda given in outputs as `scan_lambda_function_arn`. See [this issue (#510) on the provider](https://github.com/hashicorp/terraform-provider-aws/issues/501#issuecomment-445106037) for more details on the topic. | `bool` | `false` | no |
 | tags | A map of tags to add to all resources. | `map(string)` | `{}` | no |
 | timeout_seconds | Lambda timeout, in seconds | `string` | `300` | no |
@@ -133,7 +137,7 @@ module "s3_anti_virus" {
 ## Outputs
 
 | Name | Description |
-|------|-------------|
+| ---- | ----------- |
 | scan_aws_cloudwatch_log_group_arn | ARN for the Anti-Virus Scanning Cloudwatch LogGroup. |
 | scan_aws_cloudwatch_log_group_name | The Anti-Virus Scanning Cloudwatch LogGroup name. |
 | scan_lambda_function_arn | ARN for the Anti-Virus Scanning lambda function. |

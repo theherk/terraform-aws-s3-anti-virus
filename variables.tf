@@ -37,6 +37,12 @@ variable "lambda_package_key" {
   default     = null
 }
 
+variable "runtime" {
+  description = "The Lambda runtime for both functions. Must match the runtime the deployed package was built for."
+  type        = string
+  default     = "python3.15"
+}
+
 variable "memory_size" {
   description = "Lambda memory allocation, in MB"
   type        = string
